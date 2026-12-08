@@ -37,6 +37,16 @@ FORM_TEMPLATES: dict[str, dict[str, str]] = {
         "title": 'DRP Form "B" — Application for a National Identity Card (DRP 1,7,8)',
         "source": "https://drp.gov.lk/en/assets/formats/application.pdf",
     },
+    "timber_cutting_permit": {
+        "filename": "Timber_cutting_Permit.pdf",
+        "title": "KTN/ADM/FORM-11 — Application to Fell Jack / Breadfruit / Palmyra / Coconut Trees",
+        "source": "Divisional Secretariat (Felling of Trees Control Act, Amendment No. 01 of 2000)",
+    },
+    "mta6_mta8": {
+        "filename": "mta6_mta8_blank.pdf",
+        "title": "DMT Form MTA 6 & MTA 8 — Motor Vehicle Ownership Transfer",
+        "source": "Department of Motor Traffic (DMT) Sri Lanka",
+    },
 }
 
 
@@ -261,6 +271,465 @@ def fill_nic_drp_form_pdf(details: dict[str, Any]) -> bytes:
     overlay_reader = PdfReader(overlay_buf)
 
     # Merge overlays onto the official template pages using pypdf 7+ clone_from API (flat, non-editable output)
+    writer = PdfWriter(clone_from=str(template_path))
+    for idx in range(min(len(writer.pages), len(overlay_reader.pages))):
+        writer.pages[idx].merge_page(overlay_reader.pages[idx])
+
+    out_buf = io.BytesIO()
+    writer.write(out_buf)
+    return out_buf.getvalue()
+
+
+def _split_vehicle_no(vehicle_no: str) -> tuple[str, str, str]:
+    """Split e.g. 'WP CAB-4521' into ('WP', 'CAB', '4521') for MTA 6 boxes."""
+    tokens = [t for t in str(vehicle_no or "").upper().replace("-", " ").split() if t]
+    if len(tokens) >= 3:
+        return tokens[0][:3], tokens[1][:3], tokens[2][:4]
+    if len(tokens) == 2:
+        # e.g. 'CAB 4521' or 'WP 1234'
+        if tokens[0].isalpha() and tokens[1].isdigit():
+            return "", tokens[0][:3], tokens[1][:4]
+        return tokens[0][:3], "", tokens[1][:4]
+    if len(tokens) == 1:
+        return "", "", tokens[0][:4]
+    return "", "", ""
+
+
+def _draw_variable_row_text(
+    c: canvas.Canvas,
+    text: str,
+    rows: list[tuple[float, float, int]],
+    cell_width: float = 18.0,
+    font_size: float = 10.5,
+) -> None:
+    """Stamp text across rows where each row has its own (start_x, y, max_cells)."""
+    clean = " ".join(str(text or "").strip().upper().split())
+    if not clean:
+        return
+    pos = 0
+    for start_x, y, max_cells in rows:
+        if pos >= len(clean):
+            break
+        chunk = clean[pos : pos + max_cells]
+        pos += max_cells
+        _draw_boxed_text(
+            c,
+            chunk,
+            start_x=start_x,
+            y=y,
+            cell_width=cell_width,
+            max_cells=max_cells,
+            font_size=font_size,
+        )
+
+
+def fill_mta6_mta8_pdf(details: dict[str, Any]) -> bytes:
+    """
+    Stamp citizen-verified details directly onto the official DMT Form MTA 6 & MTA 8
+    PDF stored in `official_forms/mta6_mta8_blank.pdf` (Pages 1, 3, and 4) and return
+    a FLAT, non-editable, print-ready PDF with blank hand-signature boxes preserved.
+    """
+    template_path = get_official_form_path("mta6_mta8")
+    if not template_path:
+        raise FileNotFoundError(
+            "Official MTA 6 & MTA 8 template not found in official_forms/mta6_mta8_blank.pdf"
+        )
+
+    # Parse transfer date (YYYY-MM-DD)
+    raw_date = str(details.get("date_of_transfer") or "").strip()
+    if len(raw_date) == 10 and raw_date[4] == "-" and raw_date[7] == "-":
+        yyyy, mm_str, dd_str = raw_date[:4], raw_date[5:7], raw_date[8:10]
+    else:
+        now = datetime.now()
+        yyyy, mm_str, dd_str = now.strftime("%Y"), now.strftime("%m"), now.strftime("%d")
+
+    veh_no = str(details.get("vehicle_no") or "").strip().upper()
+    v_prov, v_letters, v_digits = _split_vehicle_no(veh_no)
+
+    transferor_name = str(details.get("transferor_name") or "").strip()
+    transferor_addr = str(details.get("transferor_address") or "").strip()
+    transferor_nic = "".join(ch for ch in str(details.get("transferor_nic") or "").upper() if ch.isalnum())
+
+    transferee_name = str(details.get("transferee_name") or "").strip()
+    transferee_addr = str(details.get("transferee_address") or "").strip()
+    transferee_city = str(details.get("transferee_city") or "").strip()
+    transferee_nic = "".join(ch for ch in str(details.get("transferee_nic") or "").upper() if ch.isalnum())
+
+    purpose = str(details.get("vehicle_purpose") or "Private").strip().lower()
+    ds_div = str(details.get("divisional_secretariat") or "").strip()
+    district = str(details.get("district") or "").strip()
+
+    overlay_buf = io.BytesIO()
+    c = canvas.Canvas(overlay_buf, pagesize=(595.22, 842.0))
+
+    # ---------------- PAGE 1 (MTA 6) ----------------
+    # Date of Transfer: Date (2), Month (2), Year (4)
+    _draw_boxed_text(c, dd_str, start_x=306.0, y=578.9, cell_width=18.0, max_cells=2)
+    _draw_boxed_text(c, mm_str, start_x=383.22, y=578.9, cell_width=18.0, max_cells=2)
+    _draw_boxed_text(c, yyyy, start_x=459.0, y=578.9, cell_width=18.0, max_cells=4)
+
+    # 1. Name of Transferor (25 cells) & Address of Transferor (2 x 25 cells)
+    _draw_boxed_text(c, transferor_name, start_x=81.0, y=554.9, cell_width=18.0, max_cells=25)
+    _draw_boxed_multiline(c, transferor_addr, start_x=81.0, row_ys=[518.0, 495.5], cell_width=18.0, max_cells=25)
+
+    # Motor Vehicle No. (Province 3, Letters 3, Digits 4)
+    _draw_boxed_text(c, v_prov, start_x=291.72, y=451.2, cell_width=18.0, max_cells=3)
+    _draw_boxed_text(c, v_letters, start_x=372.72, y=451.2, cell_width=18.0, max_cells=3)
+    _draw_boxed_text(c, v_digits, start_x=448.5, y=451.2, cell_width=18.0, max_cells=4)
+
+    # Name of Transferee (25 cells), Address of Transferee (2 x 25), City (24)
+    _draw_boxed_text(c, transferee_name, start_x=81.0, y=424.3, cell_width=18.0, max_cells=25)
+    _draw_boxed_multiline(c, transferee_addr, start_x=81.0, row_ys=[379.3, 356.8], cell_width=18.0, max_cells=25)
+    _draw_boxed_text(c, transferee_city, start_x=99.0, y=314.7, cell_width=18.0, max_cells=24)
+
+    # Transferor & Transferee NIC boxes (10 boxes = 180pt; fit 12-digit NIC cleanly if >10 chars)
+    t_or_w = 15.0 if len(transferor_nic) > 10 else 18.0
+    _draw_boxed_text(c, transferor_nic, start_x=27.0, y=206.2, cell_width=t_or_w, max_cells=12, font_size=9.5 if t_or_w < 18 else 10.5)
+    t_ee_w = 15.0 if len(transferee_nic) > 10 else 18.0
+    _draw_boxed_text(c, transferee_nic, start_x=45.0, y=62.9, cell_width=t_ee_w, max_cells=12, font_size=9.5 if t_ee_w < 18 else 10.5)
+    c.showPage()
+
+    # ---------------- PAGE 2 (Sinhala/Tamil Translation — Blank) ----------------
+    c.showPage()
+
+    # ---------------- PAGE 3 (MTA 8) ----------------
+    # Consequent on a transfer from (name of the transferor)
+    _draw_variable_row_text(
+        c,
+        transferor_name,
+        rows=[(279.0, 417.5, 14), (27.0, 392.7, 28)],
+        cell_width=18.0,
+    )
+    # 1. (Name of the transferee)
+    _draw_variable_row_text(
+        c,
+        transferee_name,
+        rows=[(153.0, 366.5, 21), (27.0, 340.2, 28), (27.0, 313.2, 28)],
+        cell_width=18.0,
+    )
+    # Of (address of the transferee)
+    _draw_variable_row_text(
+        c,
+        transferee_addr,
+        rows=[(171.0, 287.0, 20), (27.0, 261.5, 28), (27.0, 234.5, 28)],
+        cell_width=18.0,
+    )
+    # City
+    _draw_boxed_text(c, transferee_city, start_x=63.0, y=209.7, cell_width=18.0, max_cells=26)
+
+    # Motor Vehicle No (10 cells)
+    compact_veh = "".join(ch for ch in veh_no if ch.isalnum() or ch == "-")
+    _draw_boxed_text(c, compact_veh, start_x=351.72, y=186.4, cell_width=18.0, max_cells=10)
+
+    # I. Purpose: Commercial (x=387.0) vs Private (x=477.0)
+    if "comm" in purpose:
+        _draw_check(c, 387.0, 122.8)
+    else:
+        _draw_check(c, 477.0, 122.8)
+
+    # II. Licensing Authority: Divisional Secretariat & District (14 cells each)
+    _draw_boxed_text(c, ds_div, start_x=277.5, y=60.7, cell_width=18.0, max_cells=14)
+    _draw_boxed_text(c, district, start_x=277.5, y=37.4, cell_width=18.0, max_cells=14)
+    c.showPage()
+
+    # ---------------- PAGE 4 (MTA 8 Continued — Date of Coming into Possession) ----------------
+    _draw_boxed_text(c, dd_str, start_x=225.0, y=792.4, cell_width=18.0, max_cells=2)
+    _draw_boxed_text(c, mm_str, start_x=306.0, y=792.4, cell_width=18.0, max_cells=2)
+    _draw_boxed_text(c, yyyy, start_x=387.0, y=792.4, cell_width=18.0, max_cells=4)
+    c.showPage()
+
+    c.save()
+    overlay_buf.seek(0)
+    overlay_reader = PdfReader(overlay_buf)
+
+    writer = PdfWriter(clone_from=str(template_path))
+    for idx in range(min(len(writer.pages), len(overlay_reader.pages))):
+        writer.pages[idx].merge_page(overlay_reader.pages[idx])
+
+    out_buf = io.BytesIO()
+    writer.write(out_buf)
+    return out_buf.getvalue()
+
+
+_TIMBER_REASON_COORDS: dict[str, tuple[float, float]] = {
+    "public_development": (236.0, 444.0),
+    "hazardous": (417.0, 444.0),
+    "house_construction": (249.0, 432.0),
+    "court_order": (540.0, 432.0),
+    "naturally_dead": (272.0, 420.0),
+    "non_yielding": (417.0, 420.0),
+    "ceb_directive": (338.0, 408.0),
+}
+
+
+def fill_timber_cutting_permit_pdf(details: dict[str, Any]) -> bytes:
+    """
+    Stamp citizen-verified details onto Page 1 of the official KTN/ADM/FORM-11
+    Timber Cutting Permit PDF stored in `official_forms/Timber_cutting_Permit.pdf`.
+    Pages 2 & 3 (GN Report / Timber Committee) are preserved untouched for officials.
+    """
+    template_path = get_official_form_path("timber_cutting_permit")
+    if not template_path:
+        raise FileNotFoundError(
+            "Official Timber Cutting Permit template not found in official_forms/Timber_cutting_Permit.pdf"
+        )
+
+    overlay_buf = io.BytesIO()
+    c = canvas.Canvas(overlay_buf, pagesize=(612.0, 1008.0))
+    text_color = colors.HexColor("#0F172A")
+
+    def draw_text(x: float, y: float, val: Any, max_len: int = 62, size: float = 9.5) -> None:
+        s = " ".join(str(val or "").strip().split())
+        if not s:
+            return
+        c.setFont("Helvetica", size)
+        c.setFillColor(text_color)
+        c.drawString(x, y, s[:max_len])
+
+    # Fields 1–7: Applicant & Land Identification
+    draw_text(175.0, 900.0, details.get("applicant_name"), max_len=58)
+    draw_text(175.0, 875.0, details.get("applicant_address"), max_len=62)
+    draw_text(175.0, 850.0, details.get("phone"), max_len=24)
+    draw_text(175.0, 825.0, details.get("gn_division"), max_len=52)
+    draw_text(180.0, 800.0, details.get("deed_no_date"), max_len=52)
+    draw_text(175.0, 774.0, details.get("ownership_type"), max_len=48)
+    draw_text(175.0, 746.0, details.get("land_name"), max_len=52)
+
+    # Field 8: Extent of land (Acres / Roods / Perches)
+    draw_text(222.0, 719.0, details.get("extent_acres"), max_len=8)
+    draw_text(305.0, 719.0, details.get("extent_roods"), max_len=8)
+    draw_text(415.0, 719.0, details.get("extent_perches"), max_len=8)
+
+    # Field 9: Survey Plan No & Date + Lot No
+    draw_text(175.0, 694.0, details.get("plan_no_date"), max_len=22)
+    draw_text(378.0, 694.0, details.get("lot_no"), max_len=16)
+
+    # Field 10: Boundaries (North, South, East, West)
+    draw_text(122.0, 669.0, details.get("boundary_north"), max_len=24)
+    draw_text(320.0, 669.0, details.get("boundary_south"), max_len=24)
+    draw_text(122.0, 644.0, details.get("boundary_east"), max_len=24)
+    draw_text(320.0, 644.0, details.get("boundary_west"), max_len=24)
+
+    # Field 11: Existing trees on land (Jack, Breadfruit, Coconut, Female Palmyra)
+    draw_text(105.0, 593.0, details.get("existing_jack"), max_len=6)
+    draw_text(195.0, 593.0, details.get("existing_breadfruit"), max_len=6)
+    draw_text(300.0, 593.0, details.get("existing_coconut"), max_len=6)
+    draw_text(440.0, 593.0, details.get("existing_palmyra"), max_len=6)
+
+    # Field 12: Number of trees requested to fell
+    draw_text(222.0, 568.0, details.get("trees_to_fell_count"), max_len=10)
+
+    # Field 13: Tree Details Table (up to 2 rows)
+    row_ys = [512.0, 501.0]
+    trees = details.get("tree_rows") or []
+    for idx, row in enumerate(trees[:2]):
+        ry = row_ys[idx]
+        draw_text(65.0, ry, row.get("no", str(idx + 1)), max_len=4, size=8.5)
+        draw_text(115.0, ry, row.get("species", ""), max_len=16, size=8.5)
+        draw_text(215.0, ry, row.get("height_ft", ""), max_len=10, size=8.5)
+        draw_text(295.0, ry, row.get("girth_ft", ""), max_len=14, size=8.5)
+        draw_text(415.0, ry, row.get("yield_status", ""), max_len=20, size=8.5)
+
+    # Field 14: Reason for felling checkboxes
+    reasons = details.get("felling_reasons") or []
+    for key in reasons:
+        coords = _TIMBER_REASON_COORDS.get(key)
+        if coords:
+            _draw_check(c, coords[0], coords[1])
+
+    # Fields 15, 15.1, 16: Prior felling & replanting
+    draw_text(390.0, 383.0, details.get("previously_felled"), max_len=16)
+    draw_text(175.0, 358.0, details.get("previously_felled_count"), max_len=14)
+    draw_text(390.0, 333.0, details.get("replanted_count"), max_len=16)
+
+    # Field 17: Directions from DS Office to Land (multi-line inside box)
+    directions = " ".join(str(details.get("directions") or "").strip().split())
+    if directions:
+        line_len = 82
+        for line_idx in range(5):
+            chunk = directions[line_idx * line_len : (line_idx + 1) * line_len].strip()
+            if not chunk:
+                break
+            draw_text(58.0, 264.0 - line_idx * 16.0, chunk, max_len=line_len, size=9.0)
+
+    # Date at bottom left (signature left blank for wet-ink signing)
+    draw_text(70.0, 93.0, details.get("application_date") or datetime.now().strftime("%Y-%m-%d"), max_len=18)
+
+    c.showPage()
+    c.save()
+    overlay_buf.seek(0)
+    overlay_reader = PdfReader(overlay_buf)
+
+    writer = PdfWriter(clone_from=str(template_path))
+    writer.pages[0].merge_page(overlay_reader.pages[0])
+
+    out_buf = io.BytesIO()
+    writer.write(out_buf)
+    return out_buf.getvalue()
+
+
+def _split_vehicle_no(vehicle_no: str) -> tuple[str, str, str]:
+    """Split e.g. 'WP CAB-4521' into ('WP', 'CAB', '4521') for MTA 6 boxes."""
+    tokens = [t for t in str(vehicle_no or "").upper().replace("-", " ").split() if t]
+    if len(tokens) >= 3:
+        return tokens[0][:3], tokens[1][:3], tokens[2][:4]
+    if len(tokens) == 2:
+        # e.g. 'CAB 4521' or 'WP 1234'
+        if tokens[0].isalpha() and tokens[1].isdigit():
+            return "", tokens[0][:3], tokens[1][:4]
+        return tokens[0][:3], "", tokens[1][:4]
+    if len(tokens) == 1:
+        return "", "", tokens[0][:4]
+    return "", "", ""
+
+
+def _draw_variable_row_text(
+    c: canvas.Canvas,
+    text: str,
+    rows: list[tuple[float, float, int]],
+    cell_width: float = 18.0,
+    font_size: float = 10.5,
+) -> None:
+    """Stamp text across rows where each row has its own (start_x, y, max_cells)."""
+    clean = " ".join(str(text or "").strip().upper().split())
+    if not clean:
+        return
+    pos = 0
+    for start_x, y, max_cells in rows:
+        if pos >= len(clean):
+            break
+        chunk = clean[pos : pos + max_cells]
+        pos += max_cells
+        _draw_boxed_text(
+            c,
+            chunk,
+            start_x=start_x,
+            y=y,
+            cell_width=cell_width,
+            max_cells=max_cells,
+            font_size=font_size,
+        )
+
+
+def fill_mta6_mta8_pdf(details: dict[str, Any]) -> bytes:
+    """
+    Stamp citizen-verified details directly onto the official DMT Form MTA 6 & MTA 8
+    PDF stored in `official_forms/mta6_mta8_blank.pdf` (Pages 1, 3, and 4) and return
+    a FLAT, non-editable, print-ready PDF with blank hand-signature boxes preserved.
+    """
+    template_path = get_official_form_path("mta6_mta8")
+    if not template_path:
+        raise FileNotFoundError(
+            "Official MTA 6 & MTA 8 template not found in official_forms/mta6_mta8_blank.pdf"
+        )
+
+    # Parse transfer date (YYYY-MM-DD)
+    raw_date = str(details.get("date_of_transfer") or "").strip()
+    if len(raw_date) == 10 and raw_date[4] == "-" and raw_date[7] == "-":
+        yyyy, mm_str, dd_str = raw_date[:4], raw_date[5:7], raw_date[8:10]
+    else:
+        now = datetime.now()
+        yyyy, mm_str, dd_str = now.strftime("%Y"), now.strftime("%m"), now.strftime("%d")
+
+    veh_no = str(details.get("vehicle_no") or "").strip().upper()
+    v_prov, v_letters, v_digits = _split_vehicle_no(veh_no)
+
+    transferor_name = str(details.get("transferor_name") or "").strip()
+    transferor_addr = str(details.get("transferor_address") or "").strip()
+    transferor_nic = "".join(ch for ch in str(details.get("transferor_nic") or "").upper() if ch.isalnum())
+
+    transferee_name = str(details.get("transferee_name") or "").strip()
+    transferee_addr = str(details.get("transferee_address") or "").strip()
+    transferee_city = str(details.get("transferee_city") or "").strip()
+    transferee_nic = "".join(ch for ch in str(details.get("transferee_nic") or "").upper() if ch.isalnum())
+
+    purpose = str(details.get("vehicle_purpose") or "Private").strip().lower()
+    ds_div = str(details.get("divisional_secretariat") or "").strip()
+    district = str(details.get("district") or "").strip()
+
+    overlay_buf = io.BytesIO()
+    c = canvas.Canvas(overlay_buf, pagesize=(595.22, 842.0))
+
+    # ---------------- PAGE 1 (MTA 6) ----------------
+    # Date of Transfer: Date (2), Month (2), Year (4)
+    _draw_boxed_text(c, dd_str, start_x=306.0, y=578.9, cell_width=18.0, max_cells=2)
+    _draw_boxed_text(c, mm_str, start_x=383.22, y=578.9, cell_width=18.0, max_cells=2)
+    _draw_boxed_text(c, yyyy, start_x=459.0, y=578.9, cell_width=18.0, max_cells=4)
+
+    # 1. Name of Transferor (25 cells) & Address of Transferor (2 x 25 cells)
+    _draw_boxed_text(c, transferor_name, start_x=81.0, y=554.9, cell_width=18.0, max_cells=25)
+    _draw_boxed_multiline(c, transferor_addr, start_x=81.0, row_ys=[518.0, 495.5], cell_width=18.0, max_cells=25)
+
+    # Motor Vehicle No. (Province 3, Letters 3, Digits 4)
+    _draw_boxed_text(c, v_prov, start_x=291.72, y=451.2, cell_width=18.0, max_cells=3)
+    _draw_boxed_text(c, v_letters, start_x=372.72, y=451.2, cell_width=18.0, max_cells=3)
+    _draw_boxed_text(c, v_digits, start_x=448.5, y=451.2, cell_width=18.0, max_cells=4)
+
+    # Name of Transferee (25 cells), Address of Transferee (2 x 25), City (24)
+    _draw_boxed_text(c, transferee_name, start_x=81.0, y=424.3, cell_width=18.0, max_cells=25)
+    _draw_boxed_multiline(c, transferee_addr, start_x=81.0, row_ys=[379.3, 356.8], cell_width=18.0, max_cells=25)
+    _draw_boxed_text(c, transferee_city, start_x=99.0, y=314.7, cell_width=18.0, max_cells=24)
+
+    # Transferor & Transferee NIC boxes (10 boxes = 180pt; fit 12-digit NIC cleanly if >10 chars)
+    t_or_w = 15.0 if len(transferor_nic) > 10 else 18.0
+    _draw_boxed_text(c, transferor_nic, start_x=27.0, y=206.2, cell_width=t_or_w, max_cells=12, font_size=9.5 if t_or_w < 18 else 10.5)
+    t_ee_w = 15.0 if len(transferee_nic) > 10 else 18.0
+    _draw_boxed_text(c, transferee_nic, start_x=45.0, y=62.9, cell_width=t_ee_w, max_cells=12, font_size=9.5 if t_ee_w < 18 else 10.5)
+    c.showPage()
+
+    # ---------------- PAGE 2 (Sinhala/Tamil Translation — Blank) ----------------
+    c.showPage()
+
+    # ---------------- PAGE 3 (MTA 8) ----------------
+    # Consequent on a transfer from (name of the transferor)
+    _draw_variable_row_text(
+        c,
+        transferor_name,
+        rows=[(279.0, 417.5, 14), (27.0, 392.7, 28)],
+        cell_width=18.0,
+    )
+    # 1. (Name of the transferee)
+    _draw_variable_row_text(
+        c,
+        transferee_name,
+        rows=[(153.0, 366.5, 21), (27.0, 340.2, 28), (27.0, 313.2, 28)],
+        cell_width=18.0,
+    )
+    # Of (address of the transferee)
+    _draw_variable_row_text(
+        c,
+        transferee_addr,
+        rows=[(171.0, 287.0, 20), (27.0, 261.5, 28), (27.0, 234.5, 28)],
+        cell_width=18.0,
+    )
+    # City
+    _draw_boxed_text(c, transferee_city, start_x=63.0, y=209.7, cell_width=18.0, max_cells=26)
+
+    # Motor Vehicle No (10 cells)
+    compact_veh = "".join(ch for ch in veh_no if ch.isalnum() or ch == "-")
+    _draw_boxed_text(c, compact_veh, start_x=351.72, y=186.4, cell_width=18.0, max_cells=10)
+
+    # I. Purpose: Commercial (x=387.0) vs Private (x=477.0)
+    if "comm" in purpose:
+        _draw_check(c, 387.0, 122.8)
+    else:
+        _draw_check(c, 477.0, 122.8)
+
+    # II. Licensing Authority: Divisional Secretariat & District (14 cells each)
+    _draw_boxed_text(c, ds_div, start_x=277.5, y=60.7, cell_width=18.0, max_cells=14)
+    _draw_boxed_text(c, district, start_x=277.5, y=37.4, cell_width=18.0, max_cells=14)
+    c.showPage()
+
+    # ---------------- PAGE 4 (MTA 8 Continued — Date of Coming into Possession) ----------------
+    _draw_boxed_text(c, dd_str, start_x=225.0, y=792.4, cell_width=18.0, max_cells=2)
+    _draw_boxed_text(c, mm_str, start_x=306.0, y=792.4, cell_width=18.0, max_cells=2)
+    _draw_boxed_text(c, yyyy, start_x=387.0, y=792.4, cell_width=18.0, max_cells=4)
+    c.showPage()
+
+    c.save()
+    overlay_buf.seek(0)
+    overlay_reader = PdfReader(overlay_buf)
+
     writer = PdfWriter(clone_from=str(template_path))
     for idx in range(min(len(writer.pages), len(overlay_reader.pages))):
         writer.pages[idx].merge_page(overlay_reader.pages[idx])
